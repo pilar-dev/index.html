@@ -1,0 +1,582 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Our Destinations</title>
+<link href="https://fonts.googleapis.com/css2?family=Playfair+Display:ital,wght@0,700;1,700&family=DM+Sans:wght@300;400;500;600&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/d3/7.8.5/d3.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/topojson/3.0.2/topojson.min.js"></script>
+<style>
+*, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+
+:root {
+  --bg:       #FAF8F3;
+  --land:     #ffffff;
+  --land-s:   #e0ddd8;
+  --green:    #4a9b5f;
+  --green-dk: #357a47;
+  --green-bg: rgba(74,155,95,0.11);
+  --card:     rgba(255,255,255,0.96);
+  --shadow:   0 4px 24px rgba(0,0,0,0.09);
+  --border:   rgba(0,0,0,0.07);
+  --tx:       #1b1916;
+  --tx2:      #7a7269;
+}
+
+html, body {
+  background: var(--bg);
+  font-family: 'DM Sans', sans-serif;
+  color: var(--tx); width: 100%;
+}
+body {
+  display: flex; flex-direction: column;
+  align-items: center; min-height: 100vh;
+  padding: 28px 16px 36px; gap: 14px;
+}
+
+/* Header */
+.header { text-align: center; }
+.eyebrow {
+  display: inline-flex; align-items: center; gap: 9px;
+  font-size: 8.5px; letter-spacing: .28em; text-transform: uppercase;
+  color: var(--tx2); margin-bottom: 5px;
+}
+.eyebrow::before, .eyebrow::after {
+  content: ''; width: 40px; height: 1px; background: currentColor;
+}
+h1 {
+  font-family: 'Playfair Display', serif;
+  font-size: clamp(28px, 3.5vw, 48px);
+  font-weight: 700; line-height: 1;
+}
+h1 em { font-style: italic; color: var(--green); }
+
+/* Stage */
+.stage { position: relative; width: 100%; max-width: 1400px; }
+
+/* Map SVG — D3 renders country paths into here */
+#map-svg { display: block; width: 100%; height: auto; }
+.country   { fill: var(--land); stroke: var(--land-s); stroke-width: 0.35; }
+.graticule { fill: none; stroke: rgba(0,0,0,0.045); stroke-width: 0.25; }
+.sphere    { fill: none; }
+
+/* ── PINS — static SVG elements, always visible (Figma-safe) ── */
+.pin { cursor: pointer; }
+.pin-dot {
+  fill: var(--green);
+  stroke: #fff; stroke-width: 1.8;
+  transition: r 0.15s ease, fill 0.15s ease;
+  filter: url(#pin-shadow);
+}
+.pin-ring {
+  fill: none; stroke: var(--green); stroke-width: 1.2;
+  opacity: 0;
+  transition: opacity 0.15s ease;
+}
+/* CSS-only hover — works in browser & Figma prototype */
+.pin:hover .pin-dot,
+.pin.active .pin-dot { r: 7; fill: var(--green-dk); }
+.pin:hover .pin-ring,
+.pin.active .pin-ring { opacity: 0.45; }
+
+/* Cards */
+.card {
+  position: absolute;
+  background: var(--card); border: 1px solid var(--border);
+  border-radius: 9px; padding: 9px 11px;
+  box-shadow: var(--shadow);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.card-hd {
+  display: flex; align-items: center;
+  justify-content: space-between; gap: 6px;
+  margin-bottom: 6px; padding-bottom: 6px;
+  border-bottom: 1px solid rgba(0,0,0,0.055);
+}
+.card-title { display: flex; align-items: center; gap: 6px; }
+.globe-icon {
+  width: 18px; height: 18px; border-radius: 50%;
+  border: 1.5px solid var(--green);
+  display: flex; align-items: center; justify-content: center; flex-shrink: 0;
+}
+.globe-icon svg { width: 9px; height: 9px; stroke: var(--green); fill: none; stroke-width: 2; }
+.region-name {
+  font-size: 6.5px; font-weight: 700; letter-spacing: .14em;
+  text-transform: uppercase; line-height: 1.3; color: var(--tx);
+}
+.region-count {
+  font-family: 'Playfair Display', serif;
+  font-size: 16px; font-weight: 700; color: var(--tx); flex-shrink: 0;
+}
+.clist { display: grid; gap: 0 4px; }
+.clist.c1 { grid-template-columns: 1fr; }
+.clist.c2 { grid-template-columns: 1fr 1fr; }
+.cty {
+  font-size: 8.5px; color: var(--tx2);
+  padding: 1px 3px; border-radius: 3px;
+  line-height: 1.8; cursor: default; white-space: nowrap;
+  transition: color .13s, background .13s;
+}
+.cty.lit { color: var(--green-dk); font-weight: 600; background: var(--green-bg); }
+
+/* Column anchors */
+.card-na, .card-sa, .card-af { left: 0%; }
+.card-eu, .card-as { right: 0.6%; }
+</style>
+</head>
+<body>
+
+<div class="header">
+  <div class="eyebrow">Global Reach</div>
+  <h1>Our <em>Destinations</em></h1>
+</div>
+
+<div class="stage">
+
+  <!--
+    SVG structure:
+      1. <defs> — shadow filter
+      2. D3 fills #countries-layer with real Natural Earth paths at runtime
+      3. #pins-layer — static pre-placed pin elements (always visible, Figma-safe)
+  -->
+  <svg id="map-svg" viewBox="0 0 960 460" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg">
+    <defs>
+      <filter id="pin-shadow" x="-80%" y="-80%" width="260%" height="260%">
+        <feDropShadow dx="0" dy="1" stdDeviation="1.5" flood-color="rgba(0,0,0,0.3)"/>
+      </filter>
+    </defs>
+
+    <!-- D3 renders graticule + country paths here -->
+    <g id="countries-layer"></g>
+
+    <!-- Static pins — pre-computed coordinates, always in the DOM -->
+    <g id="pins">
+  <g class="pin" data-c="canada" transform="translate(297.37,88.32)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="guatemala" transform="translate(272.11,206.3)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="colombia" transform="translate(308.22,237.25)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="venezuela" transform="translate(327.13,226.5)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="ecuador" transform="translate(298.84,253.37)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="peru" transform="translate(304.27,274.89)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="brasil" transform="translate(357.45,274.89)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="chile" transform="translate(324.75,342.41)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="uruguay" transform="translate(356.68,337.01)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="uk" transform="translate(476.99,107.17)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="france" transform="translate(485.19,122.8)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="spain" transform="translate(472.09,139.04)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="portugal" transform="translate(462.39,141.46)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="germany" transform="translate(501.24,111.03)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="belgium" transform="translate(489.13,112.33)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="holland" transform="translate(490.64,107.68)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="norway" transform="translate(507.42,76.29)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="denmark" transform="translate(499.58,98.26)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="finland" transform="translate(527.92,78.66)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="poland" transform="translate(520.22,108.45)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="czechrep" transform="translate(511.59,114.15)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="slovakia" transform="translate(519.99,117.02)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="austria" transform="translate(509.94,120.17)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="switzerland" transform="translate(496.98,121.48)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="italy" transform="translate(506.42,132.09)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="slovenia" transform="translate(510.81,124.12)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="albania" transform="translate(522.67,137.43)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="greece" transform="translate(527.35,142.8)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="bulgaria" transform="translate(532.84,132.09)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="russia" transform="translate(594.14,88.32)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="lithuania" transform="translate(527.16,99.52)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="georgia" transform="translate(572.38,134.76)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="cyprus" transform="translate(552.16,153.59)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="morocco" transform="translate(467.85,161.7)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="algeria" transform="translate(486.71,172.53)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="tunisia" transform="translate(499.75,156.29)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="turkey" transform="translate(555.33,142.8)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="iran" transform="translate(597.11,161.7)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="iraq" transform="translate(576.9,158.99)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="israel" transform="translate(557.46,163.05)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="lebanon" transform="translate(558.81,156.56)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="kuwait" transform="translate(585.79,168.46)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="saudi" transform="translate(581.71,183.35)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="uae" transform="translate(602.05,183.35)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="dubai" transform="translate(604.62,180.1)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="qatar" transform="translate(595.97,179.29)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="bahrain" transform="translate(593.57,177.94)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="pakistan" transform="translate(633.44,167.11)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="india" transform="translate(659.36,188.76)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="nepal" transform="translate(667.9,172.53)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="china" transform="translate(709.59,153.59)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="japan" transform="translate(780.62,150.89)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="korea" transform="translate(758.83,150.89)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="malaysia" transform="translate(733.02,237.25)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="singapore" transform="translate(721.11,244.51)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="vietnam" transform="translate(727.9,204.95)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+  <g class="pin" data-c="australia" transform="translate(779.87,315.36)">
+    <circle class="pin-ring" r="10"/>
+    <circle class="pin-dot" r="4.5"/>
+  </g>
+    </g>
+
+  </svg>
+
+</svg>
+
+  <!-- LEFT COLUMN -->
+  <div class="card card-na" id="card-na">
+    <div class="card-hd">
+      <div class="card-title">
+        <div class="globe-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="2" x2="12" y2="22"/><path d="M2 12h20"/></svg></div>
+        <div class="region-name">North &amp;<br>Central Am.</div>
+      </div>
+      <div class="region-count">2</div>
+    </div>
+    <div class="clist c1">
+      <div class="cty" data-c="canada">Canada</div>
+      <div class="cty" data-c="guatemala">Guatemala</div>
+    </div>
+  </div>
+
+  <div class="card card-sa" id="card-sa">
+    <div class="card-hd">
+      <div class="card-title">
+        <div class="globe-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="2" x2="12" y2="22"/><path d="M2 12h20"/></svg></div>
+        <div class="region-name">South<br>America</div>
+      </div>
+      <div class="region-count">7</div>
+    </div>
+    <div class="clist c1">
+      <div class="cty" data-c="brasil">Brasil</div>
+      <div class="cty" data-c="chile">Chile</div>
+      <div class="cty" data-c="ecuador">Ecuador</div>
+      <div class="cty" data-c="colombia">Colombia</div>
+      <div class="cty" data-c="peru">Peru</div>
+      <div class="cty" data-c="uruguay">Uruguay</div>
+      <div class="cty" data-c="venezuela">Venezuela</div>
+    </div>
+  </div>
+
+  <div class="card card-af" id="card-af">
+    <div class="card-hd">
+      <div class="card-title">
+        <div class="globe-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="2" x2="12" y2="22"/><path d="M2 12h20"/></svg></div>
+        <div class="region-name">Africa</div>
+      </div>
+      <div class="region-count">3</div>
+    </div>
+    <div class="clist c1">
+      <div class="cty" data-c="algeria">Algeria</div>
+      <div class="cty" data-c="morocco">Morocco</div>
+      <div class="cty" data-c="tunisia">Tunisia</div>
+    </div>
+  </div>
+
+  <!-- RIGHT COLUMN -->
+  <div class="card card-eu" id="card-eu">
+    <div class="card-hd">
+      <div class="card-title">
+        <div class="globe-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="2" x2="12" y2="22"/><path d="M2 12h20"/></svg></div>
+        <div class="region-name">Europe</div>
+      </div>
+      <div class="region-count">23</div>
+    </div>
+    <div class="clist c2">
+      <div class="cty" data-c="albania">Albania</div><div class="cty" data-c="austria">Austria</div>
+      <div class="cty" data-c="belgium">Belgium</div><div class="cty" data-c="bulgaria">Bulgaria</div>
+      <div class="cty" data-c="cyprus">Cyprus</div><div class="cty" data-c="czechrep">Czech Rep.</div>
+      <div class="cty" data-c="denmark">Denmark</div><div class="cty" data-c="finland">Finland</div>
+      <div class="cty" data-c="france">France</div><div class="cty" data-c="georgia">Georgia</div>
+      <div class="cty" data-c="germany">Germany</div><div class="cty" data-c="greece">Greece</div>
+      <div class="cty" data-c="holland">Holland</div><div class="cty" data-c="italy">Italy</div>
+      <div class="cty" data-c="lithuania">Lithuania</div><div class="cty" data-c="norway">Norway</div>
+      <div class="cty" data-c="poland">Poland</div><div class="cty" data-c="portugal">Portugal</div>
+      <div class="cty" data-c="russia">Russia</div><div class="cty" data-c="spain">Spain</div>
+      <div class="cty" data-c="slovakia">Slovakia</div><div class="cty" data-c="slovenia">Slovenia</div>
+      <div class="cty" data-c="switzerland">Switzerland</div><div class="cty" data-c="uk">UK</div>
+    </div>
+  </div>
+
+  <div class="card card-as" id="card-as">
+    <div class="card-hd">
+      <div class="card-title">
+        <div class="globe-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><line x1="12" y1="2" x2="12" y2="22"/><path d="M2 12h20"/></svg></div>
+        <div class="region-name">Asia &amp;<br>Oceania</div>
+      </div>
+      <div class="region-count">21</div>
+    </div>
+    <div class="clist c2">
+      <div class="cty" data-c="australia">Australia</div><div class="cty" data-c="bahrain">Bahrain</div>
+      <div class="cty" data-c="china">China</div><div class="cty" data-c="dubai">Dubai</div>
+      <div class="cty" data-c="india">India</div><div class="cty" data-c="iran">Iran</div>
+      <div class="cty" data-c="iraq">Iraq</div><div class="cty" data-c="israel">Israel</div>
+      <div class="cty" data-c="japan">Japan</div><div class="cty" data-c="korea">Korea</div>
+      <div class="cty" data-c="kuwait">Kuwait</div><div class="cty" data-c="lebanon">Lebanon</div>
+      <div class="cty" data-c="malaysia">Malaysia</div><div class="cty" data-c="nepal">Nepal</div>
+      <div class="cty" data-c="pakistan">Pakistan</div><div class="cty" data-c="qatar">Qatar</div>
+      <div class="cty" data-c="saudi">Saudi Arabia</div><div class="cty" data-c="singapore">Singapore</div>
+      <div class="cty" data-c="turkey">Turkey</div><div class="cty" data-c="uae">UAE</div>
+      <div class="cty" data-c="vietnam">Vietnam</div>
+    </div>
+  </div>
+
+</div>
+
+<script>
+
+// ── D3: render Natural Earth country paths into #countries-layer ──
+(function() {
+  const VW = 960, VH = 460;
+  const svg = d3.select('#map-svg');
+  const layer = d3.select('#countries-layer');
+
+  const projection = d3.geoNaturalEarth1()
+    .scale(VW / 6.28)
+    .translate([VW / 2, VH / 2 + 18]);
+
+  const pathGen = d3.geoPath().projection(projection);
+
+  // Sphere background (transparent ocean)
+  layer.append('path')
+    .datum({type: 'Sphere'})
+    .attr('class', 'sphere')
+    .attr('d', pathGen);
+
+  // Graticule grid lines
+  layer.append('path')
+    .datum(d3.geoGraticule()())
+    .attr('class', 'graticule')
+    .attr('d', pathGen);
+
+  // Fetch world atlas and render countries — no Antarctica
+  fetch('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json')
+    .then(r => r.json())
+    .then(world => {
+      const countries = topojson.feature(world, world.objects.countries);
+      const filtered = countries.features.filter(f => {
+        if (String(f.id) === '10') return false;
+        try { return d3.geoCentroid(f)[1] > -58; } catch(e) { return true; }
+      });
+      layer.selectAll('.country')
+        .data(filtered)
+        .join('path')
+        .attr('class', 'country')
+        .attr('d', pathGen);
+    });
+})();
+
+// JS adds the card<->pin highlight interaction (browser only)
+// Pins already appear in Figma without any JS
+const ctyEls = document.querySelectorAll('.cty');
+const ctyMap = {};
+ctyEls.forEach(el => ctyMap[el.dataset.c] = el);
+
+document.querySelectorAll('.pin').forEach(pin => {
+  const key = pin.dataset.c;
+  pin.addEventListener('mouseenter', () => {
+    if (ctyMap[key]) ctyMap[key].classList.add('lit');
+  });
+  pin.addEventListener('mouseleave', () => {
+    if (ctyMap[key]) ctyMap[key].classList.remove('lit');
+  });
+});
+
+ctyEls.forEach(el => {
+  el.addEventListener('mouseenter', () => {
+    el.classList.add('lit');
+    const pin = document.querySelector(`.pin[data-c="${el.dataset.c}"]`);
+    if (pin) pin.classList.add('active');
+  });
+  el.addEventListener('mouseleave', () => {
+    el.classList.remove('lit');
+    document.querySelectorAll('.pin').forEach(p => p.classList.remove('active'));
+  });
+});
+
+// Column layout
+function layoutCards() {
+  const GAP = 8, TOP = 10;
+  [
+    [['card-na','card-sa','card-af'], 'left'],
+    [['card-eu','card-as'], 'right']
+  ].forEach(([ids, side]) => {
+    const els = ids.map(id => document.getElementById(id));
+    els.forEach(el => el.style.width = '');
+    const maxW = Math.max(...els.map(el => el.getBoundingClientRect().width));
+    let top = TOP;
+    els.forEach(el => {
+      el.style.width = Math.ceil(maxW) + 'px';
+      el.style.top = top + 'px';
+      el.style[side === 'left' ? 'left' : 'right'] = '0%';
+      el.style[side === 'left' ? 'right' : 'left'] = '';
+      top += el.getBoundingClientRect().height + GAP;
+    });
+  });
+}
+requestAnimationFrame(layoutCards);
+</script>
+</body>
+</html>
